@@ -1,0 +1,25 @@
+# A Freefall project. Save as <settings folder>/projects/<name>.toml, or run
+# `freefall project new <name>` to start from a template, then
+# `freefall project use <name>`. Every field is optional.
+
+name = "Website redesign"
+goal = "Ship the new marketing site by March"
+
+# Folders the work lives in. ~, %USERPROFILE% and $HOME are expanded.
+# On Windows, single quotes keep backslashes as written.
+folders = ['%USERPROFILE%\code\site', '~/Documents/site-assets']
+
+# Apps this project uses, by the name in their title bar or menu.
+apps = ["Visual Studio Code", "Chrome", "Figma"]
+
+# Short one-line notes.
+notes = [
+  "Use the staging site at staging.example.com, never production",
+  "Design files are in the 'Site 2027' Figma team",
+]
+
+# Longer instructions, one per line.
+instructions = '''
+Branch names start with site/.
+Commit messages start with the ticket number, e.g. WEB-123.
+'''

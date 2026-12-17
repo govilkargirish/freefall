@@ -36,8 +36,9 @@ def env(monkeypatch, tmp_path):
 
 
 def test_defaults_are_hosted():
-    # The premise: without this fix, both jobs would go to OpenAI.
-    assert HOSTED_DECIDER.startswith("openai:")
+    # The premise: without this fix, both jobs would go to a hosted model
+    # (the decider to Anthropic, the default model_provider; voice to OpenAI).
+    assert HOSTED_DECIDER.startswith("structured:anthropic:")
     assert HOSTED_STT.startswith("openai:")
 
 

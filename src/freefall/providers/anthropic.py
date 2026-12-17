@@ -10,7 +10,28 @@ from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
 API_VERSION = "2023-06-01"
 
 
-def build_payload(model: str, messages: list[Message], images: Sequence[Frame], max_tokens: int) -> dict:
+EFFORTS = frozenset({"low", "medium", "high", "xhigh", "max"})
+# Models that reject output_config.effort: never sent to them.
+NO_EFFORT = (
+    "claude-3",
+    "claude-haiku-4",
+    "claude-sonnet-4-5",
+    "claude-sonnet-4-2",
+    "claude-sonnet-4-0",
+    "claude-opus-4-0",
+    "claude-opus-4-1",
+    "claude-opus-4-2",
+)
+
+
+def supports_effort(model: str) -> bool:
+    name = model.strip().lower().replace(".", "-")
+    return not name.startswith(NO_EFFORT)
+
+
+def build_payload(
+    model: str, messages: list[Message], images: Sequence[Frame], max_tokens: int, effort: str = ""
+) -> dict:
     system = "\n\n".join(m.content for m in messages if m.role == "system")
     convo: list[dict] = []
     for m in messages:
@@ -28,6 +49,10 @@ def build_payload(model: str, messages: list[Message], images: Sequence[Frame], 
     payload = {"model": model, "max_tokens": max_tokens, "messages": convo, "stream": True}
     if system:
         payload["system"] = system
+    if effort:
+        # Config anthropic_effort: how much the model thinks before answering
+        # (thinking counts against max_tokens). Sent only when set.
+        payload["output_config"] = {"effort": effort}
     return payload
 
 
@@ -35,8 +60,10 @@ class AnthropicProvider:
     supports_images = True
     supports_audio_in = False
 
-    def __init__(self, model: str, api_key: str | None, base_url: str):
+    def __init__(self, model: str, api_key: str | None, base_url: str, effort: str = ""):
         self.model = model
+        effort = (effort or "").strip().lower()
+        self.effort = effort if effort in EFFORTS and supports_effort(model) else ""
         self.name = f"anthropic:{model}"
         self._key = api_key
         self.base_url = base_url
@@ -54,7 +81,7 @@ class AnthropicProvider:
             raise ProviderError("no Anthropic API key (set ANTHROPIC_API_KEY)")
         self.timing = StreamTiming()
         headers = {"x-api-key": self._key, "anthropic-version": API_VERSION, "content-type": "application/json"}
-        payload = build_payload(self.model, messages, images, max_tokens)
+        payload = build_payload(self.model, messages, images, max_tokens, self.effort)
         async for ev in sse_json(
             f"{self.base_url}/messages", headers=headers, payload=payload, timing=self.timing, base_url=self.base_url
         ):
@@ -85,4 +112,9 @@ class AnthropicProvider:
 
 
 def create(model: str, config) -> AnthropicProvider:
-    return AnthropicProvider(model, config.api_key("anthropic"), config.base_url("anthropic"))
+    return AnthropicProvider(
+        model,
+        config.api_key("anthropic"),
+        config.base_url("anthropic"),
+        effort=getattr(config, "anthropic_effort", ""),
+    )

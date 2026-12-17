@@ -45,6 +45,7 @@ def _config_from_args(args) -> Config:
         "stt_language": getattr(args, "stt_language", None),
         "runs_dir": getattr(args, "runs_dir", None),
         "pointer": getattr(args, "pointer", None),
+        "project": getattr(args, "project", None),
     }
     cfg = load_config(getattr(args, "config", None), overrides)
     from .audio.stt import normalize_language
@@ -652,6 +653,8 @@ def cmd_doctor(args) -> int:
     for vendor, status in local:
         print(f"  {vendor:<18} {status}")
     print(f"\nConfigured: provider={cfg.provider} decider={cfg.decider} stt={cfg.stt}")
+    for line in settings_report(cfg):
+        print(line)
     selection = (None, None) if sys.platform == "win32" else app_selection()
     for line in selected_key_report(cfg, *selection):
         print(line)
@@ -813,6 +816,7 @@ async def _run_async(args, cfg: Config) -> int:
     tasks = TaskStore(Path(cfg.data_dir) / "tasks.sqlite", session=tele.session_id)
     from .act.ax import element_chain
     from .act.focus import make_front_app
+    from .projects import ActiveProject
 
     brain = Brain(
         provider=provider,
@@ -830,6 +834,7 @@ async def _run_async(args, cfg: Config) -> int:
         # Keyboard lines after a terminal confirmation go back to the target
         # app first (issue #236). Live only: dry-run never asks.
         front_app=make_front_app() if live else None,
+        project=ActiveProject(pinned=cfg.project or None),
         config=BrainConfig(
             max_turns=cfg.turns_for("drive" if live else "dry-run"),
             max_seconds=cfg.max_seconds,
@@ -1285,6 +1290,7 @@ def build_parser() -> argparse.ArgumentParser:
             "--exclude-app", action="append", metavar="BUNDLE_ID", help="hide an app from capture (macOS only)"
         )
         sp.add_argument("--capture-backend", default="auto", choices=["auto", "sck", "mss"])
+        sp.add_argument("--project", help="project to load (default: the active one, `freefall project use`)")
 
     r = sub.add_parser("run", help="run the agent loop")
     common(r)
@@ -1370,6 +1376,7 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--stt-language", metavar="CODE", help=STT_LANGUAGE_HELP)
     serve.add_argument("--runs-dir", help="write a JSONL timing log per app session here (local only)")
     serve.add_argument("--pointer", help="pointer lane for `point` lines: dexter or dexter:ws://host:port/ws")
+    serve.add_argument("--project", help="pin a project for every session (default: the active one, re-read each turn)")
     serve.set_defaults(func=cmd_serve)
     speech = sub.add_parser("speech-model", help="on-device speech-to-text: download, check or remove the model")
     speech.add_argument("action", choices=["install", "status", "remove"])
@@ -1399,7 +1406,160 @@ def build_parser() -> argparse.ArgumentParser:
     nr.add_argument("app")
     nsub.add_parser("clear", help="forget all notes for all apps")
     notes.set_defaults(func=cmd_notes)
+
+    proj = sub.add_parser("project", help="per-project context: goal, folders, apps and instructions")
+    proj.add_argument("--json", action="store_true", help="one JSON object")
+    psub = proj.add_subparsers(dest="project_cmd")
+    psub.add_parser("list", help="list projects and show the active one (the default)")
+    pshow = psub.add_parser("show", help="show a project as the agent sees it (default: the active one)")
+    pshow.add_argument("name", nargs="?")
+    puse = psub.add_parser("use", help="switch the active project (a running brain picks it up on its next turn)")
+    puse.add_argument("name")
+    pnew = psub.add_parser("new", help="create a project file from a template")
+    pnew.add_argument("name")
+    psub.add_parser("clear", help="no active project")
+    psub.add_parser("path", help="print the projects folder")
+    proj.set_defaults(func=cmd_project)
+
+    usage = sub.add_parser("usage", help="this month's model spend against the monthly limit")
+    usage.add_argument("--config", help="TOML config path")
+    usage.add_argument("--json", action="store_true", help="one JSON object")
+    usage.add_argument("--reset", action="store_true", help="forget this month's recorded usage")
+    usage.set_defaults(func=cmd_usage)
+
+    cfgp = sub.add_parser("config", help="where settings live: the config file, .env, projects and usage")
+    cfgp.add_argument("--config", help="TOML config path")
+    cfgp.add_argument(
+        "action",
+        nargs="?",
+        choices=["show", "init"],
+        default="show",
+        help="init: create the settings folder with config.toml, .env and projects/ (never overwrites)",
+    )
+    cfgp.set_defaults(func=cmd_config)
     return p
+
+
+def settings_report(cfg: Config) -> list[str]:
+    """Settings folder, spending and project lines (doctor, `freefall config`)."""
+    from .budget import report
+    from .paths import config_dir, default_env_files, user_config_path
+    from .projects import ActiveProject
+
+    lines = [f"Settings folder: {config_dir()}"]
+    cfg_file = user_config_path()
+    lines.append(f"  config.toml     {cfg_file} ({'found' if cfg_file.is_file() else 'not created yet'})")
+    env_files = default_env_files() + ([Path(cfg.env_file).expanduser()] if cfg.env_file.strip() else [])
+    for f in env_files:
+        lines.append(f"  .env            {f} ({'found' if f.is_file() else 'none'})")
+    lines.append(f"Model provider: {cfg.model_provider} (planner {cfg.provider}, decider {cfg.decider})")
+    r = report(cfg)
+    if not r["tracking"]:
+        lines.append("Spending: tracking is off (budget_tracking = false)")
+    else:
+        limit = f"${r['limit_usd']:.2f}" if r["limit_usd"] > 0 else "no limit"
+        lines.append(f"Spending {r['month']}: ${r['spent_usd']:.2f} of {limit} ({r['calls']} paid calls)")
+        if r["error"]:
+            lines.append(f"  {r['error']}")
+    active = ActiveProject(pinned=cfg.project or None)
+    project = active.current()
+    if project:
+        lines.append(f"Project: {project.title} ({project.path})")
+    elif active.error:
+        lines.append(f"Project: {active.error}")
+    else:
+        lines.append("Project: none active (`freefall project new NAME`, then `freefall project use NAME`)")
+    return lines
+
+
+def cmd_config(args) -> int:
+    if getattr(args, "action", "show") == "init":
+        from .paths import init_settings
+
+        for path, created in init_settings():
+            print(f"{'created' if created else 'kept   '} {path}")
+        print("next: put your ANTHROPIC_API_KEY in the .env file above, then run `freefall doctor`")
+        return 0
+    cfg = _config_from_args(args)
+    for line in settings_report(cfg):
+        print(line)
+    return 0
+
+
+def cmd_usage(args) -> int:
+    from .budget import Ledger, report
+
+    cfg = _config_from_args(args)
+    if args.reset:
+        Ledger.for_config(cfg).reset()
+    r = report(cfg)
+    if args.json:
+        print(json.dumps(r))
+        return 0
+    if not r["tracking"]:
+        print("usage tracking is off (budget_tracking = false in config.toml)")
+        return 0
+    limit = f"${r['limit_usd']:.2f}" if r["limit_usd"] > 0 else "no limit"
+    print(f"{r['month']}: ${r['spent_usd']:.4f} of {limit} used")
+    if r["remaining_usd"] is not None:
+        print(f"remaining: ${r['remaining_usd']:.4f}")
+    print(f"paid calls: {r['calls']}, tokens in {r['input_tokens']}, out {r['output_tokens']}")
+    for model, usd in sorted(r["by_model"].items(), key=lambda kv: -kv[1]):
+        print(f"  {model:<48} ${usd:.4f}")
+    print(f"usage file: {r['file']}")
+    if r["error"]:
+        print(f"error: {r['error']}")
+        return 1
+    print("This is an estimate from token counts. Set a limit in your provider's console too.")
+    return 0
+
+
+def cmd_project(args) -> int:
+    from .projects import ProjectError, ProjectStore
+
+    store = ProjectStore()
+    what = args.project_cmd or "list"
+    try:
+        if what == "path":
+            print(store.root)
+        elif what == "new":
+            path = store.create(args.name)
+            print(f"created {path}")
+            print(f"edit it, then: freefall project use {args.name}")
+        elif what == "use":
+            project = store.set_active(args.name)
+            print(f"active project: {project.title}")
+        elif what == "clear":
+            store.set_active(None)
+            print("no active project")
+        elif what == "show":
+            name = args.name or store.active_id()
+            if not name:
+                print("no active project; `freefall project use NAME` picks one")
+                return 1
+            project = store.load(name)
+            if args.json:
+                print(json.dumps(project.to_dict()))
+            else:
+                print(f"{project.path}\n")
+                print("\n".join(project.prompt_lines()))
+                if project.unknown_keys:
+                    print(f"\nwarning: unknown keys ignored: {', '.join(project.unknown_keys)}")
+        else:
+            active = store.active_id()
+            ids = store.ids()
+            if args.json:
+                print(json.dumps({"active": active, "projects": ids, "folder": str(store.root)}))
+                return 0
+            if not ids:
+                print(f"no projects yet in {store.root}")
+                print("create one: freefall project new my-project")
+            for pid in ids:
+                print(("* " if pid == active else "  ") + pid)
+    except ProjectError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    return 0
 
 
 def _running_apps() -> list[tuple[str, str]]:

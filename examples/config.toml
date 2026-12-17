@@ -1,0 +1,35 @@
+# Freefall central settings. Copy to your settings folder:
+#   Windows (PowerShell):  Copy-Item examples\config.toml "$env:APPDATA\freefall\config.toml"
+#   macOS / Linux:         cp examples/config.toml ~/.config/freefall/config.toml
+# `freefall config` prints the exact folder on this computer.
+#
+# Never put API keys here. Keys go in the .env file next to this one
+# (see .env.example), or in your environment.
+
+# Which company plans and checks actions: anthropic (default), openrouter,
+# openai or gemini. Sets `provider` and `decider` unless you set them below.
+model_provider = "anthropic"
+
+# Optional: name the models yourself (these win over model_provider).
+# provider = "anthropic:claude-opus-5-5"            # planner (default)
+# decider  = "structured:anthropic:claude-haiku-5-5" # fast safety and done checks (default)
+# anthropic_effort = "low"                          # low | medium | high | xhigh | max
+
+# Paid model calls stop before this month's estimated spend would pass the
+# limit (US dollars). 0 = no limit; usage is still counted.
+monthly_limit_usd = 20.0
+# budget_tracking = false   # no limit and no usage file
+
+# Prices for models Freefall does not know, USD per million tokens [input, output].
+# [pricing]
+# "openrouter:qwen/qwen3-vl-32b" = [0.20, 0.60]
+
+# Load a project by default instead of the active one (`freefall project use`).
+# project = "website"
+
+# An extra key file, read after the settings folder's .env.
+# env_file = 'D:\secrets\freefall.env'
+
+# Speech-to-text: Anthropic has no transcription model. The default uses
+# OpenAI (needs OPENAI_API_KEY); a model on this computer needs no key:
+# stt = "parakeet:v3"

@@ -474,8 +474,37 @@ class LiveAgent:
             self.agent_text = ""
         elif ev.kind == "usage" and ev.usage:
             self.metrics.usage.add(ev.usage)
+            await self._charge(ev.usage)
         elif ev.kind == "error":
             self.metrics.errors.append(ev.text[:200])
+
+    async def _charge(self, usage) -> None:
+        """Add this usage report to the monthly spend (budget.py); end the
+        session once the limit is used up."""
+        cfg = getattr(self.s, "cfg", None)
+        if cfg is None or not getattr(cfg, "budget_tracking", True):
+            return
+        from ..budget import Budget, cost_usd, is_free, price_for
+
+        model = getattr(self.backend, "model", "") or ""
+        spec = getattr(self.backend, "name", "") or model
+        if not spec or is_free(spec, cfg):
+            return
+        tin = usage.in_text + usage.in_audio + usage.in_image
+        tout = usage.out_text + usage.out_audio
+        # A model without a Live price is charged at the budget table's rate
+        # (budget.UNKNOWN_PRICE unless [pricing] names it), never at zero.
+        usd = usage.cost(model) or cost_usd(price_for(spec, getattr(cfg, "pricing", None)), tin, tout)
+        try:
+            within = Budget(cfg).record_live(spec, usd, tin, tout)
+        except Exception as exc:  # an unreadable usage file ends Live like a used-up limit
+            self.metrics.errors.append(str(exc)[:200])
+            within = False
+        if not within and not self.closed:
+            self.metrics.errors.append("monthly spending limit reached")
+            stop = getattr(self.s, "live_stop", None)
+            if stop is not None:
+                asyncio.create_task(stop())
 
     # ------------------------------------------------------------------- tools
     async def _tool(self, ev: LiveEvent) -> None:
