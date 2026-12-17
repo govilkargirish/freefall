@@ -1,13 +1,16 @@
 """Typed configuration from TOML + environment + CLI overrides.
 
-Lookup order (later wins): defaults, ~/.config/freefall/config.toml,
-./freefall.toml, environment (FREEFALL_*), CLI flags. The
-working-directory file may not set keys, endpoints or safety settings
-(CWD_CONFIG_UNTRUSTED).
+Lookup order (later wins): defaults, the user config (paths.user_config_path():
+%APPDATA%\\freefall\\config.toml on Windows, ~/.config/freefall/config.toml
+elsewhere), ./freefall.toml, environment (FREEFALL_*), CLI flags. The
+working-directory file may not set keys, endpoints, spending or safety
+settings (CWD_CONFIG_UNTRUSTED).
 
-API keys are never stored in config. Config only names the environment
+API keys are never stored in config.toml. Config only names the environment
 variable that holds each key, so `secret-run exec --use NAME` style injection
-works without the key touching disk.
+works without the key touching disk. A local .env file in the settings folder
+(or the Freefall checkout, or `env_file`) can supply those variables; see
+paths.load_env_files. Variables already set in the environment win.
 """
 
 from __future__ import annotations
@@ -21,6 +24,8 @@ from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
+
+from .paths import default_env_files, load_env_files, user_config_path
 
 # vendor -> env var names tried in order
 DEFAULT_KEY_ENVS: dict[str, list[str]] = {
@@ -63,9 +68,28 @@ FREEFALL_ENVS = {
 
 CWD_CONFIG = Path("freefall.toml")
 CONFIG_PATHS = [
-    Path.home() / ".config" / "freefall" / "config.toml",
+    user_config_path(),
     CWD_CONFIG,
 ]
+
+# model_provider picks the planner and decider when the user did not name
+# them. The decider is the fast safety and done-check model: with the
+# Anthropic preset it is Claude Haiku 5.5 through the structured decider, so
+# one ANTHROPIC_API_KEY is enough. Speech-to-text is separate (stt): Anthropic
+# has no transcription model, so pick a local one (parakeet, whisper-local)
+# or keep the OpenAI default.
+MODEL_PROVIDER_DEFAULTS: dict[str, dict[str, str]] = {
+    "anthropic": {
+        "provider": "anthropic:claude-opus-5-5",
+        "decider": "structured:anthropic:claude-haiku-5-5",
+    },
+    "openrouter": {"provider": "openrouter:google/gemini-3.1-flash-lite", "decider": "openai:gpt-6-luna"},
+    "openai": {"provider": "openai:gpt-6-luna", "decider": "openai:gpt-6-luna"},
+    "gemini": {
+        "provider": "gemini:gemini-3.1-flash-lite",
+        "decider": "structured:gemini:gemini-3.1-flash-lite",
+    },
+}
 # A config file in the working directory can ride along with a cloned repo.
 # It may not reroute API traffic, screen frames or voice (provider, stt,
 # live_provider, grounder, decider), pick which env vars are
@@ -115,6 +139,17 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         # Sent as-is to OpenAI-compatible servers: on a paid endpoint a higher
         # effort bills more reasoning tokens, so a cloned repo may not raise it.
         "reasoning_effort",
+        "anthropic_effort",
+        # Spending: a cloned repo may not raise the limit, turn tracking off,
+        # price a model lower, pick which vendor gets the screen, or point at
+        # a key file of its choosing.
+        "model_provider",
+        "monthly_limit_usd",
+        "budget_tracking",
+        "pricing",
+        "env_file",
+        # Which project's folders and instructions go to the model.
+        "project",
     }
 )
 
@@ -177,9 +212,26 @@ DRIVE_MAX_TURNS = 10
 
 @dataclass
 class Config:
-    provider: str = "openrouter:google/gemini-3.1-flash-lite"
-    decider: str = "openai:gpt-6-luna"
+    # Central model setting: anthropic (default) | openrouter | openai |
+    # gemini. Sets provider and decider (MODEL_PROVIDER_DEFAULTS) unless the
+    # user named them.
+    model_provider: str = "anthropic"
+    provider: str = MODEL_PROVIDER_DEFAULTS["anthropic"]["provider"]
+    decider: str = MODEL_PROVIDER_DEFAULTS["anthropic"]["decider"]
     dry_run: bool = True
+
+    # spending (budget.py): paid model calls stop before the month's spend
+    # would pass this many US dollars. 0 = no limit (usage is still counted).
+    monthly_limit_usd: float = 20.0
+    budget_tracking: bool = True  # False: no limit and no usage file
+    # Prices for models the built-in table does not know:
+    # [pricing] "openrouter:qwen/qwen3-vl" = [0.20, 0.60]  (USD per 1M tokens in, out)
+    pricing: dict[str, Any] = field(default_factory=dict)
+    # An extra .env file with API keys, read after the settings folder's .env.
+    env_file: str = ""
+
+    # projects (projects.py): "" = the active project (`freefall project use`).
+    project: str = ""
 
     # capture
     max_edge: int = 1280
@@ -275,6 +327,11 @@ class Config:
     # "none" to turn thinking off on a server that thinks by default. "" =
     # not sent. OpenRouter, DeepSeek and Vercel never send it.
     reasoning_effort: str = ""
+    # Anthropic models (Claude 4.6 and later): output_config.effort, one of
+    # low | medium | high | xhigh | max; "" = the model's default. Claude Opus
+    # 5.5 always thinks and thinking counts against max_tokens, so low keeps a
+    # turn's reply to command lines, fast and cheap.
+    anthropic_effort: str = "low"
 
     # storage
     runs_dir: str = "runs"
@@ -412,6 +469,11 @@ def _apply(cfg: Config, data: dict[str, Any]) -> set[str]:
         key = key.replace("-", "_")
         if key in names or key in ("keys", "ollama"):
             applied.add(key)
+        if key == "pricing":
+            from .budget import check_pricing
+
+            cfg.pricing.update(check_pricing(value))
+            continue
         if key in ("keys", "base_urls"):
             if not isinstance(value, dict) or not all(isinstance(item, str) for item in value.values()):
                 raise ValueError(f"config {key!r} must be a table of strings")
@@ -484,9 +546,15 @@ def _only_adds_exclusions(cfg: Config, data: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+# .env files read by load_config; tests replace this list.
+ENV_FILES: list[Path] | None = None
+
+
 def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None = None) -> Config:
     cfg = Config()
     named: set[str] = set()
+    if os.environ.get("FREEFALL_NO_ENV_FILE") != "1":
+        load_env_files(default_env_files() if ENV_FILES is None else ENV_FILES)
     paths = [Path(path).expanduser()] if path is not None else CONFIG_PATHS
     for p in paths:
         if path is None and not p.is_file():
@@ -514,6 +582,26 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
             named.add(name)
     if overrides:
         named |= _apply(cfg, {k: v for k, v in overrides.items() if v is not None})
+    if cfg.env_file.strip() and os.environ.get("FREEFALL_NO_ENV_FILE") != "1":
+        env_path = Path(os.path.expandvars(cfg.env_file.strip())).expanduser()
+        if not env_path.is_file():
+            raise ConfigError(f"env_file {env_path} does not exist")
+        load_env_files([env_path])
+    vendor = str(cfg.model_provider or "anthropic").strip().lower()
+    preset = MODEL_PROVIDER_DEFAULTS.get(vendor)
+    if preset is None:
+        raise ConfigError(
+            f"model_provider must be one of {', '.join(sorted(MODEL_PROVIDER_DEFAULTS))}, not {cfg.model_provider!r} "
+            "(or set provider and decider directly)"
+        )
+    cfg.model_provider = vendor
+    for key, value in preset.items():
+        if key not in named:
+            setattr(cfg, key, value)
+    if not math.isfinite(cfg.monthly_limit_usd) or cfg.monthly_limit_usd < 0:
+        raise ConfigError(
+            "monthly_limit_usd must be 0 (no limit) or more (check FREEFALL_MONTHLY_LIMIT_USD or the config file)"
+        )
     cfg.named = frozenset(named)
     # Path("") is the current directory. Only store notes, tasks or logs
     # there if the user chose it explicitly (e.g. ".").

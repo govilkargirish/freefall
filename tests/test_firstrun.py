@@ -55,9 +55,10 @@ def _clear_keys(monkeypatch):
 
 def test_doctor_all_good(monkeypatch):
     _clear_keys(monkeypatch)
-    monkeypatch.setenv("OPENROUTER_API_KEY", "x")
+    # The defaults: Anthropic plans and decides, OpenAI transcribes.
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
     monkeypatch.setenv("OPENAI_API_KEY", "x")
-    assert doctor_fixes(ALL_OK, {"openrouter", "openai"}, set(), Config()) == []
+    assert doctor_fixes(ALL_OK, {"anthropic", "openai"}, set(), Config()) == []
     assert doctor_notes(Config()) == []
 
 

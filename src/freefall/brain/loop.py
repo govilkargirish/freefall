@@ -387,6 +387,7 @@ class Brain:
         pointer=None,
         elements=None,
         app_notes=None,
+        project=None,
         front_app: FrontApp | None = None,
         frames_held: Callable[[], tuple[str, float] | None] | None = None,
         frame_ready: Callable[[Frame], bool] | None = None,
@@ -418,6 +419,9 @@ class Brain:
         self._target_pending = False
         # The user's per-app notes (app_notes.AppNotes); None = none sent.
         self.app_notes = app_notes
+        # The current project (projects.ActiveProject); None = none sent. Re-read every
+        # turn, so `freefall project use` takes effect on the next one.
+        self.project = project
         # Pointer lane for `point "..."` lines; None = not available here.
         self.pointer = pointer
         # Accessibility element tables from the client (elements.ElementStore);
@@ -1726,11 +1730,17 @@ class Brain:
             elements_truncated=bool(table and table.truncated),
             guide=self.cfg.guide,
             app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
+            project=self.project.prompt_lines() if self.project else None,
         )
         context = build_context(**parts)
-        # Private hints (the user's memory) and per-app notes reach the model but never the run log.
+        # Private hints (the user's memory), per-app notes and the project reach the model but never the run log.
         logged = build_context(
-            **{**parts, "hints": [h for h in self.hints if h not in self.private_hints], "app_notes": None}
+            **{
+                **parts,
+                "hints": [h for h in self.hints if h not in self.private_hints],
+                "app_notes": None,
+                "project": None,
+            }
         )
         self.feedback = []
         images = list(frames) + self.extra_images

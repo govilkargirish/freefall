@@ -154,3 +154,18 @@ def _tests_do_not_depend_on_the_host(request: pytest.FixtureRequest, monkeypatch
     yield
     if problems:
         pytest.fail("this test depends on the OS it runs on:\n  " + "\n  ".join(sorted(set(problems))))
+
+
+@pytest.fixture(autouse=True)
+def _isolated_settings(tmp_path_factory, monkeypatch):
+    """No test reads the developer's own settings folder, .env files or usage
+    ledger, or writes to them: each test gets an empty settings folder and its
+    own usage file (paths.py, budget.py)."""
+    root = tmp_path_factory.mktemp("settings")
+    monkeypatch.setenv("FREEFALL_CONFIG_DIR", str(root / "config"))
+    monkeypatch.setenv("FREEFALL_USAGE_FILE", str(root / "usage.json"))
+    monkeypatch.setenv("FREEFALL_NO_ENV_FILE", "1")
+    # Tests that clear every FREEFALL_ variable still read no .env file.
+    from freefall import config
+
+    monkeypatch.setattr(config, "ENV_FILES", [])

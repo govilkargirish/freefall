@@ -235,7 +235,7 @@ freefall serve --provider openrouter:anthropic/claude-haiku-5.5 --decider openai
 
 **Talk: hold ⌃Space** (Control and Space) from any app, and let go when you are done. The default is ⌃⇧Space (Control+Shift+Space) on a Mac with more than one keyboard layout, because macOS switches the input source on ⌃Space there. Or type in the popover. The shortcut is shown on the last onboarding screen, under the popover's ask field and in Settings > Shortcuts. Before you have a model key, try an instant command such as "scroll down" from the onboarding dry run.
 
-If short push-to-talk clips are transcribed in the wrong language, add an ISO 639-1 language code (such as `fr` for French or `zh` for Chinese) at the top level of the brain's `~/.config/freefall/config.toml`:
+If short push-to-talk clips are transcribed in the wrong language, add an ISO 639-1 language code (such as `fr` for French or `zh` for Chinese) at the top level of the brain's `config.toml` in the [settings folder](#settings-projects-and-spending) (`~/.config/freefall/config.toml`, on Windows `%APPDATA%\freefall\config.toml`):
 
 ```toml
 stt_language = "fr"
@@ -339,6 +339,116 @@ Tools:
 
 Run `freefall serve` with the app connected and the MCP server drives the app through the same brain. With no app connected, it captures the screen itself and runs in dry-run only.
 
+## Settings, projects and spending
+
+Freefall keeps your settings in one folder. `freefall config` prints where it is on your computer, and `freefall config init` creates it with a starter `config.toml`, an empty `.env` for your keys and a `projects` folder. It never overwrites a file.
+
+| Platform | Settings folder |
+|---|---|
+| Windows | `%APPDATA%\freefall` (for example `C:\Users\you\AppData\Roaming\freefall`) |
+| macOS, Linux | `~/.config/freefall` (or `$XDG_CONFIG_HOME/freefall`) |
+| Any | `FREEFALL_CONFIG_DIR` overrides the folder |
+
+On Windows, a `config.toml` left in `%USERPROFILE%\.config\freefall` by an earlier version is still read until `%APPDATA%\freefall\config.toml` exists. Usage records, tasks and notes stay in the data folder (`~/.freefall`, on Windows `%USERPROFILE%\.freefall`).
+
+### API keys: the .env file
+
+Keys never go in `config.toml`. Put them in the `.env` file in the settings folder:
+
+```dotenv
+ANTHROPIC_API_KEY=sk-ant-...
+OPENAI_API_KEY=sk-...        # only for the default push-to-talk speech-to-text
+```
+
+For each variable, the first value found in this order wins:
+
+1. your environment (a variable set in your shell or by a secret manager always wins),
+2. `.env` in the settings folder,
+3. `.env` in the root of the Freefall clone you installed from (`pip install -e .`),
+4. the file named by `env_file` in `config.toml`.
+
+Freefall never reads a `.env` from the folder you happen to run it in, because that could be someone else's repository. `.env` and `.env.*` are listed in `.gitignore`, so a key file in your clone is not committed. Key values never appear in `freefall doctor`, logs or error messages. `.env.example` lists every variable.
+
+On Windows (PowerShell):
+
+```powershell
+freefall config init
+notepad "$env:APPDATA\freefall\.env"     # paste ANTHROPIC_API_KEY=...
+freefall doctor
+```
+
+### Central settings (config.toml)
+
+| Setting | Default | What it does |
+|---|---|---|
+| `model_provider` | `"anthropic"` | Which company plans and checks actions: `anthropic`, `openrouter`, `openai` or `gemini`. It picks `provider` and `decider` for you unless you set them. |
+| `provider` | `"anthropic:claude-opus-5-5"` | The planner model, as `vendor:model` (see [Use any model](#use-any-model)). |
+| `decider` | `"structured:anthropic:claude-haiku-5-5"` | The fast model for quick checks (is this risky, is the step done). With the Anthropic default, one `ANTHROPIC_API_KEY` covers both. |
+| `anthropic_effort` | `"low"` | How much Claude thinks before it answers: `low`, `medium`, `high`, `xhigh` or `max`, or `""` for the model's default. Claude Opus 5.5 always thinks, and thinking counts against `max_tokens` (600), so `low` keeps turns quick and cheap. Not sent to models that do not support it. |
+| `monthly_limit_usd` | `20.0` | Monthly spending limit in US dollars. `0` means no limit (usage is still counted). |
+| `budget_tracking` | `true` | `false` turns off both the limit and the usage file. |
+| `[pricing]` | built in | Prices for models Freefall does not know, in USD per million tokens: `"openrouter:qwen/qwen3-vl-32b" = [0.20, 0.60]` (input, output). |
+| `project` | `""` | A project to load every time. Empty: the active project (see below). |
+| `env_file` | `""` | An extra key file, read after the settings folder's `.env`. |
+
+The model presets:
+
+| `model_provider` | Planner | Decider | Keys needed |
+|---|---|---|---|
+| `anthropic` (default) | `anthropic:claude-opus-5-5` | `structured:anthropic:claude-haiku-5-5` | `ANTHROPIC_API_KEY` |
+| `openrouter` | `openrouter:google/gemini-3.1-flash-lite` | `openai:gpt-6-luna` | `OPENROUTER_API_KEY`, `OPENAI_API_KEY` |
+| `openai` | `openai:gpt-6-luna` | `openai:gpt-6-luna` | `OPENAI_API_KEY` |
+| `gemini` | `gemini:gemini-3.1-flash-lite` | `structured:gemini:gemini-3.1-flash-lite` | `GEMINI_API_KEY` |
+
+Anthropic has no speech-to-text model, so push to talk still uses OpenAI by default (`OPENAI_API_KEY`). To skip that key, pick a speech model that runs on your computer, for example `stt = "parakeet:v3"` (see [Use any model](#use-any-model)). For a cheaper planner, set `provider = "anthropic:claude-sonnet-5-5"` or `"anthropic:claude-haiku-5-5"`.
+
+Every setting can also be set from the environment as `FREEFALL_<SETTING>`, for example `FREEFALL_MONTHLY_LIMIT_USD=50`, or for one run with a flag (`--provider`, `--project`). A `freefall.toml` in the working directory cannot change `model_provider`, the limit, `budget_tracking`, prices, `env_file`, `project` or `anthropic_effort`. That way a repository you clone cannot raise your spending or reroute your screen.
+
+### Monthly spending limit
+
+Each planner, decider and grounder call to a paid model is checked before it is sent. Freefall estimates the call's worst case: the prompt and screenshot in, plus the full `max_tokens` out. If this month's spend plus that estimate would go over `monthly_limit_usd`, the call is not made and the task stops with a message saying so. Freefall stops before the limit, not after it. Once a call finishes, the token counts the provider reports are added to the month's total. Live mode adds its usage reports as they come in and ends the session when the limit is used up.
+
+```bash
+freefall usage             # this month: spent, limit, remaining, tokens, cost by model
+freefall usage --json
+freefall usage --reset     # forget this month's count (for example after correcting prices)
+```
+
+- Usage is kept in `usage.json` in the data folder (`~/.freefall/usage.json`, on Windows `%USERPROFILE%\.freefall\usage.json`). Each calendar month has its own count, so the limit resets on the 1st.
+- Calls to models on your own computer (Ollama, LM Studio, vLLM, a local OpenAI-compatible server), the demo model and your ChatGPT plan cost nothing here.
+- A paid model missing from the price table is charged at $10 / $50 per million tokens on purpose, so it stops early rather than late. Add its real price under `[pricing]`.
+- If the usage file is damaged, paid calls stop until you fix or delete it. A damaged file must not reset your spend to zero.
+- `freefall doctor` shows the month's spend next to the limit.
+
+This is an estimate from token counts, not your bill. Also set a spending limit in your provider's console.
+
+### Projects
+
+A project tells the agent what you are working on: the goal, the folders, the apps it uses and your instructions. Each project is one TOML file in the `projects` folder inside your settings folder. Switch projects and the agent's context switches with them. A running brain (the app or `freefall serve`) reads the active project again before every planner turn, so no restart is needed.
+
+```bash
+freefall project new website       # creates projects/website.toml from a template
+freefall project use website       # make it the active project
+freefall project show              # what the agent will see
+freefall project list              # all projects; * marks the active one
+freefall project clear             # no active project
+freefall run --project other ...   # use another project for one run
+```
+
+```toml
+# %APPDATA%\freefall\projects\website.toml   (~/.config/freefall/projects/website.toml)
+name = "Website redesign"
+goal = "Ship the new marketing site by March"
+folders = ['%USERPROFILE%\code\site', '~/Documents/site-assets']
+apps = ["Visual Studio Code", "Chrome", "Figma"]
+notes = ["Use the staging site, never production"]
+instructions = '''
+Commit messages start with the ticket number, e.g. WEB-123.
+'''
+```
+
+The planner gets this as your own preferences, the same way it gets [per-app notes](#the-macos-app). It does not change the safety rules: sends, deletes, payments and passwords still ask you first, and the safety gate never reads project files. Project text stays out of run logs. Folder paths expand `~`, `%USERPROFILE%` and `$HOME`. On Windows, write paths in single quotes so the backslashes stay as written. Long fields are shortened (goal 500 characters, 12 entries per list, instructions 2,000 characters). [`examples/project.toml`](examples/project.toml) and [`examples/config.toml`](examples/config.toml) are complete examples.
+
 ## Use any model
 
 | Provider string | Uses |
@@ -373,7 +483,7 @@ In the app, download and pick one in Settings > Voice. From the command line: `f
 
 To remove a downloaded model, run `freefall speech-model remove <model>`, for example `freefall speech-model remove parakeet:v3`. If Windows says a file is in use, close the program using the model and retry. The command prints `missing` once the model folder is gone.
 
-Keys are read from environment variables (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`, ...) at call time and never written to disk. Use another variable name with `--key-env anthropic=MY_CLAUDE_KEY`. See `.env.example`.
+Keys are read from environment variables (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`, ...) at call time, or from the `.env` file in your settings folder ([API keys](#api-keys-the-env-file)). Freefall never writes them to disk. Use another variable name with `--key-env anthropic=MY_CLAUDE_KEY`. See `.env.example`.
 
 Pointer lane (optional): with `FREEFALL_POINTER=dexter` and `FREEFALL_DEXTER_URL=ws://host:port/ws` pointing at a running Dexter-1 server, the planner can write `point "Click the \"Apply\" button"` and a small pointer model finds the target. The clicks, scrolls and drags it returns go through the same safety gate and modes. It only sees frames of the one app the client targets. On an M1 Pro (MLX) a step takes about 0.95 s; a 4090-class GPU is built for about 0.13 s. `freefall doctor` checks the connection. The instruction text and the app's frames go to that server: for a remote one use `wss://` or an SSH tunnel and set `DEXTER_SERVER_KEY` (server) and `FREEFALL_DEXTER_KEY` (Freefall); `ws://` to another host is refused unless `FREEFALL_DEXTER_ALLOW_CLEARTEXT=1`.
 
@@ -509,6 +619,6 @@ make test                     # Python tests, then Swift tests (CI runs the same
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT. Copyright (c) 2026 Freefall contributors. See [LICENSE](LICENSE). This fork keeps the original MIT license and copyright notice, and its changes are released under the same license.
 
 The optional pointer lane talks to [Dexter-1 0.8B](https://huggingface.co/SteelmanLabs/Dexter-1-0.8B) by Steelman Labs, whose model and [server code](https://github.com/Steelman-Labs/dexter) are licensed under Apache 2.0. Neither is bundled; you run the server yourself.

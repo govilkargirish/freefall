@@ -318,6 +318,7 @@ def build_context(
     elements_truncated: bool = False,
     guide: bool = False,
     app_notes: tuple[str, list[str]] | None = None,
+    project: list[str] | None = None,
 ) -> str:
     d = frame.display
     grid = space == "norm1000"
@@ -328,6 +329,9 @@ def build_context(
         lines.append("Tasks:\n" + tasks_summary)
     if notes:
         lines.append("Notes: " + " | ".join(notes[-5:]))
+    if project:
+        # projects.Project.prompt_lines: already plain, one line each.
+        lines.extend(project)
     if app_notes:
         app, app_lines = app_notes
         app_lines = [plain for plain in map(plain_note, app_lines) if plain]

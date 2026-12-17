@@ -17,6 +17,9 @@ from PIL import Image
 
 from .. import draw, instant
 from ..app_notes import AppNotes
+from ..budget import Budget
+from ..budget import is_free as budget_is_free
+from ..projects import ActiveProject
 from ..audio.local_speech import LocalSpeechError, is_local
 from ..audio.early import EarlyTranscriber, early_enabled
 from ..audio.stt import AudioTooLong, MissingSTTKey, SpeechOff, make_stt, voice_stays_local
@@ -306,6 +309,10 @@ class Session:
         # until a client names one: the brain's own OS (platforms.py).
         self.platform = None
         self.app_notes = getattr(cfg, "app_notes", True)  # per-app notes in the prompt
+        # The project whose goal, folders, apps and instructions go into the
+        # prompt (projects.py): config `project` / `serve --project`, else the
+        # active one, re-read before every turn so a switch needs no restart.
+        self.project = ActiveProject(pinned=getattr(cfg, "project", "") or None)
         self.last_error = None
         self.capabilities = set()
         # (t, verb, line) per acknowledged mutating command, newest ACTION_TIMES_KEPT
@@ -898,6 +905,7 @@ class Session:
             pointer=None if guide else self.pointer(),  # the pointer lane clicks: never in Guide
             elements=self.elements if self.target_app and not self.local else None,
             app_notes=AppNotes.in_data_dir(cfg.data_dir) if self.app_notes and getattr(cfg, "data_dir", "") else None,
+            project=self.project,
             telemetry=self.telemetry,
             frames_held=lambda: self.frames_held,
             frame_ready=lambda f: self.frame_hold(f) is None and (self.fresh_after is None or f.t > self.fresh_after),
@@ -1338,6 +1346,8 @@ class Session:
             raise ValueError("live mode is off while voice stays on this Mac")
         backend = None
         try:
+            if getattr(cfg, "budget_tracking", True) and not budget_is_free(spec, cfg):
+                Budget(cfg).check_live(spec)  # BudgetExceeded: the reason goes to live.state below
             backend = make_backend(spec, cfg, silence_ms=cfg.live_silence_ms)
             grounder = None
             if cfg.grounder:
